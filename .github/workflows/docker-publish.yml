@@ -1,4 +1,4 @@
-name: Build et publication de l'image Docker
+name: Build, scan et publication de l'image Docker
 
 # Se déclenche à chaque push (modification du code) sur la branche main
 on:
@@ -10,7 +10,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  build-and-push:
+  build-scan-push:
     runs-on: ubuntu-latest
 
     # Droits minimaux du GITHUB_TOKEN : lire le code, écrire dans GitHub Packages
@@ -22,13 +22,6 @@ jobs:
       - name: Récupérer le code
         uses: actions/checkout@v4
 
-      - name: Connexion au registre GitHub Packages (ghcr.io)
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Générer les tags et labels de l'image
         id: meta
         uses: docker/metadata-action@v5
@@ -38,7 +31,36 @@ jobs:
             type=raw,value=latest
             type=sha
 
-      - name: Build et push de l'image
+      # 1) Build LOCAL uniquement (pas encore publié)
+      - name: Build de l'image (locale)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      # 2) Scan de vulnérabilités avec Trivy AVANT publication
+      - name: Scan de vulnérabilités (Trivy)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+          format: table
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'   # échec du job => l'image n'est PAS publiée
+
+      # 3) Publication seulement si le scan est passé
+      - name: Connexion au registre GitHub Packages (ghcr.io)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publication de l'image
         uses: docker/build-push-action@v6
         with:
           context: .
